@@ -1,10 +1,11 @@
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_form_builder/flutter_form_builder.dart';
 import 'package:paperless_mobile/core/extensions/flutter_extensions.dart';
+import 'package:paperless_mobile/core/security/android_keychain_adapter.dart';
 import 'package:paperless_mobile/features/login/model/client_certificate.dart';
 import 'package:paperless_mobile/generated/l10n/app_localizations.dart';
 import 'package:paperless_mobile/helpers/message_helpers.dart';
@@ -14,17 +15,15 @@ import 'obscured_input_text_form_field.dart';
 class ClientCertificateFormField extends StatefulWidget {
   static const fkClientCertificate = 'clientCertificate';
 
-  final String? initialPassphrase;
-  final String? initialFilename;
-  final Uint8List? initialBytes;
+  final ClientCertificate? initialValue;
+  final String? Function()? serverAddress;
 
   final ValueChanged<ClientCertificate?>? onChanged;
   const ClientCertificateFormField({
     super.key,
     this.onChanged,
-    this.initialPassphrase,
-    this.initialBytes,
-    this.initialFilename,
+    this.initialValue,
+    this.serverAddress,
   });
 
   @override
@@ -41,16 +40,11 @@ class _ClientCertificateFormFieldState extends State<ClientCertificateFormField>
       key: const ValueKey('login-client-cert'),
       name: ClientCertificateFormField.fkClientCertificate,
       onChanged: widget.onChanged,
-      initialValue: widget.initialBytes != null
-          ? ClientCertificate(
-              bytes: widget.initialBytes!,
-              filename: widget.initialFilename!,
-              passphrase: widget.initialPassphrase,
-            )
-          : null,
+      initialValue: widget.initialValue,
       builder: (field) {
-        final theme =
-            Theme.of(context).copyWith(dividerColor: Colors.transparent);
+        final theme = Theme.of(
+          context,
+        ).copyWith(dividerColor: Colors.transparent);
         return Theme(
           data: theme,
           child: ExpansionTile(
@@ -64,46 +58,34 @@ class _ClientCertificateFormFieldState extends State<ClientCertificateFormField>
                 ),
                 child: Column(
                   children: [
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    Wrap(
+                      spacing: 8,
+                      crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
-                        Row(
-                          children: [
-                            ElevatedButton(
-                              onPressed: () => _onSelectFile(field),
-                              child: Text(S.of(context)!.select),
-                            ),
-                            _buildSelectedFileText(field).paddedOnly(left: 8),
-                          ],
+                        ElevatedButton(
+                          onPressed: () => _onSelectFile(field),
+                          child: Text(S.of(context)!.selectFile),
                         ),
-                        if (field.value?.filename != null)
+                        if (Platform.isAndroid && widget.serverAddress != null)
+                          ElevatedButton(
+                            onPressed: () => _selectKeyChain(field),
+                            child: Text(
+                              S.of(context)!.selectAndroidCertificate,
+                            ),
+                          ),
+                        if (field.value != null)
                           IconButton(
+                            tooltip: S.of(context)!.remove,
                             icon: const Icon(Icons.close),
-                            onPressed: () => setState(() {
-                              field.didChange(null);
-                            }),
-                          )
+                            onPressed: () => field.didChange(null),
+                          ),
                       ],
                     ).padded(8),
-                    // ListTile(
-                    //   leading: ElevatedButton(
-                    //     onPressed: () => _onSelectFile(field),
-                    //     child: Text(S.of(context)!.select),
-                    //   ),
-                    //   title: _buildSelectedFileText(field),
-                    //   trailing: AbsorbPointer(
-                    //     absorbing: field.value == null,
-                    //     child: _selectedFile != null
-                    //         ? IconButton(
-                    //             icon: const Icon(Icons.close),
-                    //             onPressed: () => setState(() {
-                    //               _selectedFile = null;
-                    //               field.didChange(null);
-                    //             }),
-                    //           )
-                    //         : null,
-                    //   ),
-                    // ),
+                    if (field.value case final certificate?)
+                      Text(
+                        certificate.keyChainAlias ?? certificate.filename ?? '',
+                        overflow: TextOverflow.ellipsis,
+                      ),
                     if (field.value?.filename != null) ...[
                       ObscuredInputTextFormField(
                         key: const ValueKey('login-client-cert-passphrase'),
@@ -113,7 +95,7 @@ class _ClientCertificateFormFieldState extends State<ClientCertificateFormField>
                         ),
                         label: S.of(context)!.passphrase,
                       ).padded(),
-                    ]
+                    ],
                   ],
                 ),
               ),
@@ -124,12 +106,8 @@ class _ClientCertificateFormFieldState extends State<ClientCertificateFormField>
     );
   }
 
-  Future<void> _onSelectFile(
-    FormFieldState<ClientCertificate?> field,
-  ) async {
-    final result = await FilePicker.platform.pickFiles(
-      allowMultiple: false,
-    );
+  Future<void> _onSelectFile(FormFieldState<ClientCertificate?> field) async {
+    final result = await FilePicker.platform.pickFiles(allowMultiple: false);
     if (result == null || result.files.single.path == null) {
       return;
     }
@@ -147,24 +125,29 @@ class _ClientCertificateFormFieldState extends State<ClientCertificateFormField>
       bytes: bytes,
       filename: p.basename(path),
     );
-    field.didChange(changedValue);
+    if (field.mounted) field.didChange(changedValue);
   }
 
-  Widget _buildSelectedFileText(FormFieldState<ClientCertificate?> field) {
-    if (field.value == null) {
-      return Text(
-        S.of(context)!.selectFile,
-        style: Theme.of(context).textTheme.labelMedium?.apply(
-              color: Theme.of(context).hintColor,
-            ),
+  Future<void> _selectKeyChain(FormFieldState<ClientCertificate?> field) async {
+    final origin = httpsOrigin(widget.serverAddress!());
+    if (origin == null) {
+      showSnackBar(context, S.of(context)!.androidCertificateRequiresHttps);
+      return;
+    }
+    try {
+      final alias = await chooseKeyChain(
+        origin,
+        previousAlias: field.value?.keyChainAlias,
       );
-    } else {
-      return Text(
-        p.basename(field.value!.filename),
-        style: const TextStyle(
-          overflow: TextOverflow.ellipsis,
-        ),
-      );
+      if (alias != null && field.mounted) {
+        field.didChange(
+          ClientCertificate(keyChainAlias: alias, trustedOrigin: origin),
+        );
+      }
+    } on PlatformException {
+      if (mounted) {
+        showSnackBar(context, S.of(context)!.androidCertificateUnavailable);
+      }
     }
   }
 

@@ -11,6 +11,7 @@ import 'package:paperless_mobile/core/interceptor/dio_offline_interceptor.dart';
 import 'package:paperless_mobile/core/interceptor/dio_unauthorized_interceptor.dart';
 import 'package:paperless_mobile/core/interceptor/persistent_logging_interceptor.dart';
 import 'package:paperless_mobile/core/interceptor/retry_on_connection_change_interceptor.dart';
+import 'package:paperless_mobile/core/security/android_keychain_adapter.dart';
 import 'package:paperless_mobile/core/security/session_manager.dart';
 import 'package:paperless_mobile/features/logging/data/logger.dart';
 import 'package:paperless_mobile/features/login/model/client_certificate.dart';
@@ -66,18 +67,26 @@ class SessionManagerImpl extends ValueNotifier<Dio> implements SessionManager {
     List<HeaderEntry>? additionalHeaders,
     bool broadcast = true,
   }) {
-    if (clientCertificate != null) {
+    if (clientCertificate?.keyChainAlias != null ||
+        clientCertificate?.trustedOrigin != null) {
+      _replaceAdapter(
+        AndroidKeyChainAdapter(
+          alias: clientCertificate!.keyChainAlias,
+          origin: clientCertificate.trustedOrigin,
+          pkcs12: clientCertificate.bytes,
+          passphrase: clientCertificate.passphrase,
+        ),
+      );
+    } else if (clientCertificate != null) {
+      final bytes = clientCertificate.bytes!;
       final context = SecurityContext()
-        ..usePrivateKeyBytes(
-          clientCertificate.bytes,
-          password: clientCertificate.passphrase,
-        )
+        ..usePrivateKeyBytes(bytes, password: clientCertificate.passphrase)
         ..useCertificateChainBytes(
-          clientCertificate.bytes,
+          bytes,
           password: clientCertificate.passphrase,
         )
         ..setTrustedCertificatesBytes(
-          clientCertificate.bytes,
+          bytes,
           password: clientCertificate.passphrase,
         );
       final adapter = IOHttpClientAdapter()
@@ -85,7 +94,7 @@ class SessionManagerImpl extends ValueNotifier<Dio> implements SessionManager {
           ..badCertificateCallback =
               (X509Certificate cert, String host, int port) => true;
 
-      client.httpClientAdapter = adapter;
+      _replaceAdapter(adapter);
     }
 
     if (baseUrl != null) {
@@ -148,9 +157,14 @@ class SessionManagerImpl extends ValueNotifier<Dio> implements SessionManager {
 
   @override
   void resetSettings({bool broadcast = true}) {
-    client.httpClientAdapter = IOHttpClientAdapter();
+    _replaceAdapter(IOHttpClientAdapter());
     client.options.baseUrl = '';
     client.options.headers.clear();
-    notifyListeners();
+    if (broadcast) notifyListeners();
+  }
+
+  void _replaceAdapter(HttpClientAdapter adapter) {
+    client.httpClientAdapter.close(force: true);
+    client.httpClientAdapter = adapter;
   }
 }

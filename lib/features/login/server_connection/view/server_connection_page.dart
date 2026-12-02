@@ -70,8 +70,13 @@ class _ServerConnectionPageState extends State<ServerConnectionPage> {
                 },
               ).paddedSymmetrically(horizontal: 12, vertical: 12),
               ClientCertificateFormField(
-                initialBytes: widget.initialClientCertificate?.bytes,
-                initialPassphrase: widget.initialClientCertificate?.passphrase,
+                initialValue: widget.initialClientCertificate,
+                serverAddress: () =>
+                    _formKey
+                            .currentState
+                            ?.fields[ServerAddressFormField.fkServerAddress]
+                            ?.value
+                        as String?,
               ).padded(),
               AdditionalHeadersFormField(
                 name: 'additionalHeaders',
@@ -184,6 +189,12 @@ class _ServerConnectionPageState extends State<ServerConnectionPage> {
             return buildIconText(
               Icons.close,
               S.of(context)!.loginPageReachabilityMissingClientCertificateText,
+              errorColor,
+            );
+          case ReachabilityStatus.keyChainUnavailable:
+            return buildIconText(
+              Icons.close,
+              S.of(context)!.androidCertificateUnavailable,
               errorColor,
             );
           case ReachabilityStatus.invalidClientCertificateConfiguration:

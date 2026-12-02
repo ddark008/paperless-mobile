@@ -331,10 +331,14 @@ class _GoRouterShellState extends State<GoRouterShell> {
                     showGenericError(context, error.error);
                     context.pop();
                     break;
-                  case ConnectionFailure():
+                  case ConnectionFailure(:final keyChainUnavailable):
                     showSnackBar(
                       context,
-                      S.of(context)!.couldNotEstablishConnectionToTheServer,
+                      keyChainUnavailable
+                          ? S.of(context)!.androidCertificateUnavailable
+                          : S
+                                .of(context)!
+                                .couldNotEstablishConnectionToTheServer,
                     );
                     LoginToExistingAccountRoute().go(context);
                   default:

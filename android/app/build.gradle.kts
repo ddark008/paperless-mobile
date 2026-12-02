@@ -10,6 +10,7 @@ plugins {
 }
 
 val keystorePropsFile = rootProject.file("key.properties")
+val sideBySide = providers.gradleProperty("paperlessSideBySide").orNull == "true"
 val keystoreProperties = Properties().apply {
     if (keystorePropsFile.exists()) {
         load(FileInputStream(keystorePropsFile))
@@ -39,6 +40,8 @@ android {
 
     defaultConfig {
         applicationId = "de.astubenbord.paperless_mobile"
+        manifestPlaceholders["paperlessLabel"] =
+            if (sideBySide) "Paperless Mobile KeyChain" else "Paperless Mobile"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = flutter.minSdkVersion
@@ -67,15 +70,19 @@ android {
     buildTypes {
         getByName("release") {
             signingConfig = signingConfigs.getByName("release")
+            if (sideBySide) applicationIdSuffix = ".keychain"
         }
         getByName("debug") {
             applicationIdSuffix = ".debug"
         }
     }
+
 }
 
 dependencies {
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
+    implementation("androidx.webkit:webkit:1.14.0")
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
 }
 
 flutter {

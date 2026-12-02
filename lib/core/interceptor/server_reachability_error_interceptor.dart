@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:dio/dio.dart';
+import 'package:flutter/services.dart';
 import 'package:paperless_mobile/core/global/os_error_codes.dart';
 import 'package:paperless_mobile/features/login/model/reachability_status.dart';
 
@@ -27,22 +28,24 @@ class ServerReachabilityErrorInterceptor extends Interceptor {
       );
     }
     final error = err.error;
+    if (error is PlatformException) {
+      final status = switch (error.code) {
+        'keychain_unavailable' ||
+        'keychain_origin' => ReachabilityStatus.keyChainUnavailable,
+        'unknown_host' => ReachabilityStatus.unknownHost,
+        'timeout' => ReachabilityStatus.connectionTimeout,
+        _ => ReachabilityStatus.notReachable,
+      };
+      return _rejectWithStatus(status, err, handler);
+    }
     if (error is SocketException) {
       final code = error.osError?.errorCode;
       if (code == OsErrorCodes.serverUnreachable.code ||
           code == OsErrorCodes.hostNotFound.code) {
-        return _rejectWithStatus(
-          ReachabilityStatus.unknownHost,
-          err,
-          handler,
-        );
+        return _rejectWithStatus(ReachabilityStatus.unknownHost, err, handler);
       }
     }
-    return _rejectWithStatus(
-      ReachabilityStatus.notReachable,
-      err,
-      handler,
-    );
+    return _rejectWithStatus(ReachabilityStatus.notReachable, err, handler);
   }
 }
 
@@ -51,10 +54,12 @@ void _rejectWithStatus(
   DioException err,
   ErrorInterceptorHandler handler,
 ) {
-  handler.reject(DioException(
-    error: reachabilityStatus,
-    requestOptions: err.requestOptions,
-    response: err.response,
-    type: DioExceptionType.unknown,
-  ));
+  handler.reject(
+    DioException(
+      error: reachabilityStatus,
+      requestOptions: err.requestOptions,
+      response: err.response,
+      type: DioExceptionType.unknown,
+    ),
+  );
 }

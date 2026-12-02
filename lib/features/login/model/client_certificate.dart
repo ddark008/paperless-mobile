@@ -10,12 +10,19 @@ part 'client_certificate.g.dart';
 abstract class ClientCertificate with _$ClientCertificate {
   factory ClientCertificate({
     // ignore: invalid_annotation_target
-    @JsonKey(fromJson: base64Decode, toJson: base64Encode)
-    required Uint8List bytes,
-    required String filename,
+    @JsonKey(fromJson: _decodeBytes, toJson: _encodeBytes) Uint8List? bytes,
+    String? filename,
     String? passphrase,
+    String? keyChainAlias,
+    String? trustedOrigin,
   }) = _ClientCertificate;
 
   factory ClientCertificate.fromJson(Map<String, dynamic> json) =>
       _$ClientCertificateFromJson(json);
 }
+
+Uint8List? _decodeBytes(String? value) =>
+    value == null ? null : base64Decode(value);
+
+String? _encodeBytes(Uint8List? value) =>
+    value == null ? null : base64Encode(value);

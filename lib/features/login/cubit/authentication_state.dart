@@ -47,8 +47,12 @@ class SwitchingAccounts extends AuthenticationState {
 
 class ConnectionFailure extends AuthenticationState {
   final String serverUrl;
+  final bool keyChainUnavailable;
 
-  ConnectionFailure({required this.serverUrl});
+  ConnectionFailure({
+    required this.serverUrl,
+    this.keyChainUnavailable = false,
+  });
 }
 
 class AuthenticationError extends AuthenticationState with EquatableMixin {

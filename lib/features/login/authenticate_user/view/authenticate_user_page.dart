@@ -1,8 +1,12 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_form_builder/flutter_form_builder.dart';
 import 'package:go_router/go_router.dart';
 import 'package:paperless_mobile/core/extensions/flutter_extensions.dart';
+import 'package:paperless_mobile/core/security/android_keychain_adapter.dart';
 import 'package:paperless_mobile/core/widgets/app_logs_footer_widget.dart';
 import 'package:paperless_mobile/features/login/authenticate_user/cubit/authenticate_user_cubit.dart';
 import 'package:paperless_mobile/features/login/authenticate_user/model/authentication_credentials.dart';
@@ -34,6 +38,7 @@ class AuthenticateUserPage extends StatefulWidget {
 
 class _AuthenticateUserPageState extends State<AuthenticateUserPage> {
   final _formKey = GlobalKey<FormBuilderState>();
+  bool _webLoginPending = false;
 
   @override
   Widget build(BuildContext context) {
@@ -93,43 +98,53 @@ class _AuthenticateUserPageState extends State<AuthenticateUserPage> {
         appBar: AppBar(title: Text(S.of(context)!.connectToPaperless)),
         body: FormBuilder(
           key: _formKey,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.center,
-            children: [
-              Assets.logos.paperlessLogoGreenPng.image(width: 150, height: 150),
-              Text(
-                'Paperless Mobile',
-                style: Theme.of(context).textTheme.displaySmall,
-              ).padded(),
-              SizedBox(height: 24),
-              Expanded(
-                child: Column(
-                  children: [
-                    AuthenticationCredentialsFormField(
-                      formKey: _formKey,
-                      onSubmitted: _onSubmit,
-                      initialUsername: widget.initialCredentials?.mapOrNull(
-                        password: (value) => value.username,
-                      ),
-                    ),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.end,
-                      spacing: 8,
-                      children: [
-                        TextButton.icon(
-                          onPressed: () {
-                            context.pop();
-                          },
-                          icon: Icon(Icons.arrow_back),
-                          label: Text(S.of(context)!.edit),
-                        ),
-                        _buildSubmitButton(),
-                      ],
-                    ).padded(),
-                  ],
+          child: SingleChildScrollView(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                Assets.logos.paperlessLogoGreenPng.image(
+                  width: 150,
+                  height: 150,
                 ),
-              ),
-            ],
+                Text(
+                  'Paperless Mobile',
+                  style: Theme.of(context).textTheme.displaySmall,
+                ).padded(),
+                SizedBox(height: 24),
+                AuthenticationCredentialsFormField(
+                  formKey: _formKey,
+                  onSubmitted: _onSubmit,
+                  initialUsername: widget.initialCredentials?.mapOrNull(
+                    password: (value) => value.username,
+                  ),
+                ),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  spacing: 8,
+                  children: [
+                    TextButton.icon(
+                      onPressed: () {
+                        context.pop();
+                      },
+                      icon: Icon(Icons.arrow_back),
+                      label: Text(S.of(context)!.edit),
+                    ),
+                    _buildSubmitButton(),
+                  ],
+                ).padded(),
+                if (Platform.isAndroid && httpsOrigin(widget.serverUrl) != null)
+                  BlocBuilder<AuthenticateUserCubit, AuthenticateUserState>(
+                    builder: (context, state) => OutlinedButton.icon(
+                      onPressed:
+                          _webLoginPending || state is AuthenticateUserChecking
+                          ? null
+                          : _loginInBrowser,
+                      icon: const Icon(Icons.language),
+                      label: Text(S.of(context)!.signInOnPaperlessWebsite),
+                    ),
+                  ).padded(),
+              ],
+            ),
           ),
         ),
       ),
@@ -159,6 +174,7 @@ class _AuthenticateUserPageState extends State<AuthenticateUserPage> {
   }
 
   Future<void> _onSubmit() async {
+    if (_webLoginPending) return;
     FocusScope.of(context).unfocus();
     if (_formKey.currentState?.saveAndValidate() ?? false) {
       final form = _formKey.currentState!.value;
@@ -173,6 +189,100 @@ class _AuthenticateUserPageState extends State<AuthenticateUserPage> {
         clientCertificate: widget.clientCertificate,
         additionalHeaders: widget.additionalHeaders,
       );
+    }
+  }
+
+  Future<void> _loginInBrowser() async {
+    final strings = S.of(context)!;
+    final origin = httpsOrigin(widget.serverUrl)!;
+    final provider = await showDialog<String>(
+      context: context,
+      builder: (context) {
+        final form = GlobalKey<FormState>();
+        var value = '';
+        return AlertDialog(
+          title: Text(strings.signInOnPaperlessWebsite),
+          content: Form(
+            key: form,
+            child: TextFormField(
+              decoration: InputDecoration(
+                labelText: strings.webLoginProvider,
+                hintText: 'https://sso.example.org',
+                helperText: widget.clientCertificate == null
+                    ? null
+                    : strings.webLoginProviderCertificateAccess,
+                helperMaxLines: 2,
+              ),
+              keyboardType: TextInputType.url,
+              autocorrect: false,
+              onChanged: (text) => value = text.trim(),
+              validator: (_) {
+                if (value.isEmpty) return null;
+                final origin = httpsOrigin(value);
+                final parsed = Uri.tryParse(value);
+                if (origin == null ||
+                    (parsed!.path.isNotEmpty && parsed.path != '/') ||
+                    parsed.hasQuery ||
+                    parsed.hasFragment) {
+                  return strings.webLoginInvalidOrigin;
+                }
+                return null;
+              },
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: Text(strings.cancel),
+            ),
+            FilledButton(
+              onPressed: () {
+                if (form.currentState!.validate()) {
+                  Navigator.of(context).pop(httpsOrigin(value) ?? '');
+                }
+              },
+              child: Text(strings.continueLabel),
+            ),
+          ],
+        );
+      },
+    );
+    if (!mounted || provider == null) return;
+
+    setState(() => _webLoginPending = true);
+    try {
+      final certificate = widget.clientCertificate;
+      final token = await androidAuthentication
+          .invokeMethod<String>('webLogin', {
+            'server': widget.serverUrl,
+            'provider': provider.isEmpty ? null : provider,
+            'alias': certificate?.keyChainAlias,
+            'keyChainOrigin': certificate?.trustedOrigin,
+            'pkcs12': certificate?.bytes,
+            'passphrase': certificate?.passphrase,
+          });
+      if (mounted && token != null) {
+        final verifiedConnection =
+            certificate?.copyWith(trustedOrigin: origin) ??
+            ClientCertificate(trustedOrigin: origin);
+        await context.read<AuthenticateUserCubit>().login(
+          serverUrl: widget.serverUrl,
+          credentials: AuthenticationCredentials.apiKey(apiKey: token),
+          clientCertificate: verifiedConnection,
+          additionalHeaders: widget.additionalHeaders,
+        );
+      }
+    } on PlatformException catch (error) {
+      if (!mounted) return;
+      showSnackBar(context, switch (error.code) {
+        'keychain_unavailable' ||
+        'keychain_origin' => strings.androidCertificateUnavailable,
+        'web_origin_blocked' => strings.webLoginOriginBlocked,
+        'webview_update' => strings.webLoginUpdateWebView,
+        _ => strings.webLoginFailed,
+      });
+    } finally {
+      if (mounted) setState(() => _webLoginPending = false);
     }
   }
 }

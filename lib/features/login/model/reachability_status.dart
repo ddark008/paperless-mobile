@@ -4,6 +4,7 @@ enum ReachabilityStatus {
   notReachable,
   unknownHost,
   missingClientCertificate,
+  keyChainUnavailable,
   invalidClientCertificateConfiguration,
   connectionTimeout,
 }

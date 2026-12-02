@@ -1,9 +1,11 @@
 import 'package:cached_query_flutter/cached_query_flutter.dart';
 import 'package:equatable/equatable.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:hydrated_bloc/hydrated_bloc.dart';
 import 'package:paperless_mobile/api/paperless_api.dart';
 import 'package:paperless_mobile/core/model/info_message_exception.dart';
+import 'package:paperless_mobile/core/security/android_keychain_adapter.dart';
 import 'package:paperless_mobile/core/security/session_manager.dart';
 import 'package:paperless_mobile/core/service/connectivity_status_service.dart';
 import 'package:paperless_mobile/core/service/file_service.dart';
@@ -130,36 +132,80 @@ class AuthenticationCubit extends Cubit<AuthenticationState> {
         return;
       }
       final decryptedState = (await _encryptedLocalStore.read(localUserId))!;
+      final credentials = decryptedState.credentials;
+      final address = localUserData.serverUrl;
+      var certificate = credentials.clientCertificate;
+      var status = await _connectivityService.isPaperlessServerReachable(
+        address,
+        certificate,
+        credentials.additionalHeaders,
+      );
+      if (status == ReachabilityStatus.keyChainUnavailable &&
+          certificate?.keyChainAlias != null) {
+        final origin = httpsOrigin(address);
+        if (origin != null) {
+          String? alias;
+          try {
+            alias = await chooseKeyChain(
+              origin,
+              previousAlias: certificate!.keyChainAlias,
+            );
+          } on PlatformException {
+            // Keep the existing credentials if Android cannot open the picker.
+          }
+          if (alias != null) {
+            final replacement = ClientCertificate(
+              keyChainAlias: alias,
+              trustedOrigin: origin,
+            );
+            status = await _connectivityService.isPaperlessServerReachable(
+              address,
+              replacement,
+              credentials.additionalHeaders,
+            );
+            if (status == ReachabilityStatus.reachable) {
+              certificate = replacement;
+            }
+          }
+        }
+      }
 
       await _resetExternalState();
-      _sessionManager.updateSettings(
-        authToken: decryptedState.credentials.token,
-        clientCertificate: decryptedState.credentials.clientCertificate,
-        additionalHeaders: decryptedState.credentials.additionalHeaders,
-        baseUrl: localUserData.serverUrl,
-        broadcast: false,
-      );
-
-      _store.setLoggedInAppUserId(localUserId);
-
-      final isPaperlessServerReachable =
-          await _connectivityService.isPaperlessServerReachable(
-            localUserData.serverUrl,
-            decryptedState.credentials.clientCertificate,
-            decryptedState.credentials.additionalHeaders,
-          ) ==
-          ReachabilityStatus.reachable;
-
-      if (!isPaperlessServerReachable) {
+      if (status != ReachabilityStatus.reachable) {
         logger.fw(
           'Server not reachable during account switch for $redactedId.',
           className: runtimeType.toString(),
           methodName: 'switchAccount',
         );
-        emit(ConnectionFailure(serverUrl: localUserData.serverUrl));
+        emit(
+          ConnectionFailure(
+            serverUrl: address,
+            keyChainUnavailable:
+                status == ReachabilityStatus.keyChainUnavailable,
+          ),
+        );
         return;
       }
 
+      _sessionManager.updateSettings(
+        authToken: credentials.token,
+        clientCertificate: certificate,
+        additionalHeaders: credentials.additionalHeaders,
+        baseUrl: address,
+        broadcast: false,
+      );
+      if (certificate != credentials.clientCertificate) {
+        await PaperlessAuthenticationApiImpl(
+          _sessionManager.client,
+        ).validateToken(credentials.token);
+        await _encryptedLocalStore.write(
+          localUserId,
+          decryptedState.copyWith(
+            credentials: credentials.copyWith(clientCertificate: certificate),
+          ),
+        );
+      }
+      _store.setLoggedInAppUserId(localUserId);
       emit(Authenticated(localUserId: localUserId));
       logger.fd(
         'Switched to user $redactedId.',
@@ -167,6 +213,7 @@ class AuthenticationCubit extends Cubit<AuthenticationState> {
         methodName: 'switchAccount',
       );
     } catch (error, stackTrace) {
+      _sessionManager.resetSettings(broadcast: false);
       logger.fe(
         "Failed to switch to account $redactedId.",
         className: runtimeType.toString(),
@@ -253,17 +300,20 @@ class AuthenticationCubit extends Cubit<AuthenticationState> {
         broadcast: false,
       );
 
-      final isPaperlessServerReachable =
-          await _connectivityService.isPaperlessServerReachable(
-            localUserData.serverUrl,
-            decryptedState.credentials.clientCertificate,
-            decryptedState.credentials.additionalHeaders,
-          ) ==
-          ReachabilityStatus.reachable;
+      final status = await _connectivityService.isPaperlessServerReachable(
+        localUserData.serverUrl,
+        decryptedState.credentials.clientCertificate,
+        decryptedState.credentials.additionalHeaders,
+      );
 
-      if (isPaperlessServerReachable) {
-      } else {
-        emit(ConnectionFailure(serverUrl: localUserData.serverUrl));
+      if (status != ReachabilityStatus.reachable) {
+        emit(
+          ConnectionFailure(
+            serverUrl: localUserData.serverUrl,
+            keyChainUnavailable:
+                status == ReachabilityStatus.keyChainUnavailable,
+          ),
+        );
         return;
       }
 
@@ -344,6 +394,9 @@ class AuthenticationCubit extends Cubit<AuthenticationState> {
     List<HeaderEntry>? additionalHeaders,
     SessionManager sessionManager,
   ) async {
+    if (sessionManager.client.options.baseUrl.isNotEmpty) {
+      sessionManager.resetSettings(broadcast: false);
+    }
     sessionManager.updateSettings(
       baseUrl: serverUrl,
       clientCertificate: clientCert,
@@ -359,6 +412,16 @@ class AuthenticationCubit extends Cubit<AuthenticationState> {
       throw InfoMessageException(code: ErrorCode.userAlreadyExists);
     }
 
+    await _encryptedLocalStore.write(
+      localUserId,
+      EncryptedLocalStoreState(
+        credentials: UserCredentials(
+          token: token,
+          clientCertificate: clientCert,
+          additionalHeaders: additionalHeaders,
+        ),
+      ),
+    );
     _store.setUserData(
       localUserId,
       LocalUserData(
@@ -367,17 +430,6 @@ class AuthenticationCubit extends Cubit<AuthenticationState> {
         username: uiSettings.user.username,
         firstName: uiSettings.user.firstName,
         lastName: uiSettings.user.lastName,
-      ),
-    );
-
-    _encryptedLocalStore.write(
-      localUserId,
-      EncryptedLocalStoreState(
-        credentials: UserCredentials(
-          token: token,
-          clientCertificate: clientCert,
-          additionalHeaders: additionalHeaders,
-        ),
       ),
     );
 
