@@ -8,12 +8,12 @@ import 'package:paperless_mobile/api/paperless_api.dart';
 import 'package:paperless_mobile/core/security/android_keychain_adapter.dart';
 import 'package:paperless_mobile/core/security/session_manager_impl.dart';
 import 'package:paperless_mobile/features/logging/data/logger.dart';
+import 'package:paperless_mobile/features/login/helper/sso_discovery.dart';
 import 'package:paperless_mobile/features/login/model/client_certificate.dart';
 
-// Use fixtures/android_keychain_lab_server.py and provide its four HTTPS
-// addresses with --dart-define. Select Redirect POST first, then sign in twice.
+// Use fixtures/android_keychain_lab_server.py and provide its three HTTPS
+// addresses with --dart-define. Complete the detected Dex sign-in twice.
 const _server = String.fromEnvironment('PAPERLESS_LAB_SERVER');
-const _provider = String.fromEnvironment('PAPERLESS_LAB_PROVIDER');
 const _wrongHost = String.fromEnvironment('PAPERLESS_LAB_WRONG_HOST');
 const _untrusted = String.fromEnvironment('PAPERLESS_LAB_UNTRUSTED');
 
@@ -30,16 +30,21 @@ void main() {
       final origin = httpsOrigin(_server)!;
       final alias = await chooseKeyChain(origin);
       expect(alias != null, isTrue, reason: 'Select the lab certificate');
+      final certificate = ClientCertificate(
+        keyChainAlias: alias,
+        trustedOrigin: origin,
+      );
+      final providers = await discoverSsoProviders(_server, certificate, null);
+      expect(providers, [(name: 'Dex SSO', path: '/accounts/oidc/dex/login/')]);
 
       Future<String?> webLogin() =>
           androidAuthentication.invokeMethod<String>('webLogin', {
             'server': _server,
-            'provider': _provider,
+            'providerPath': providers.single.path,
             'alias': alias,
             'keyChainOrigin': origin,
           });
 
-      await expectLater(webLogin(), throwsA(isA<PlatformException>()));
       final token = await webLogin();
       expect(
         token != null,
@@ -102,11 +107,6 @@ void main() {
         );
       }
     },
-    skip: [
-      _server,
-      _provider,
-      _wrongHost,
-      _untrusted,
-    ].any((value) => value.isEmpty),
+    skip: [_server, _wrongHost, _untrusted].any((value) => value.isEmpty),
   );
 }

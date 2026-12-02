@@ -7,13 +7,16 @@ from pathlib import Path
 
 lines = Path(sys.argv[1]).read_text().splitlines()
 
-assert any(
-    re.fullmatch(r"paperless POST /redirect-post .*bytes=[1-9]\d*", line)
+assert sum(
+    bool(re.fullmatch(r"paperless POST /accounts/oidc/dex/login/ .*bytes=[1-9]\d*", line))
     for line in lines
-), "The allowed server must receive the POST before sending its foreign redirect"
-assert not any(line.startswith("outsider ") for line in lines), (
-    "The foreign iframe and POST redirect must not reach the outsider"
-)
+) == 2, "WebView must submit the discovered provider form"
+assert any(line.startswith("outsider GET /foreign client=True token=False") for line in lines)
+assert any(line.startswith("outsider GET /bridge-undefined ") for line in lines)
+assert not any(
+    line.startswith("outsider ") and ("/api/foreign/" in line or "token=True" in line)
+    for line in lines
+), "API requests and their token stay at the Paperless origin"
 for invalid_server in ("wrong-host", "untrusted"):
     assert f"{invalid_server} client_hello" in lines
     assert f"{invalid_server} client_certificate_present=True" not in lines

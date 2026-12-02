@@ -16,6 +16,14 @@ from pathlib import Path
 
 TOKEN = 'a' * 40
 token_state = Path('token-issued')
+log_lock = threading.Lock()
+
+
+def log(message):
+    with log_lock:
+        print(message, flush=True)
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, format, *args):
         pass
@@ -63,8 +71,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         size = int(self.headers.get('Content-Length', '0'))
         if size:
             self.rfile.read(size)
-        print(mode, self.command, path, 'client=' + str(cert), 'token=' + str(has_token),
-              'session=' + str(session), 'csrf=' + str(csrf), 'bytes=' + str(size), flush=True)
+        log(f'{mode} {self.command} {path} client={cert} token={has_token} '
+            f'session={session} csrf={csrf} bytes={size}')
         if mode == 'outsider':
             return self.send_payload(200, """
               <script>
@@ -77,6 +85,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.send_payload(200, """
               <input type="text" id="username" aria-label="Synthetic user">
               <input type="password" id="password" aria-label="Synthetic password">
+              <iframe src="https://127.0.0.1:18445/foreign"></iframe>
               <button onclick="
                 if (typeof window.PaperlessWebLogin === 'undefined') {
                   location.href='https://127.0.0.1:18443/callback';
@@ -84,17 +93,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
               ">Finish synthetic Dex sign-in</button>
             """)
         if path == '/':
+            return self.send_payload(302, Location='/accounts/login/')
+        if path == '/accounts/login/':
             return self.send_payload(200, """
-              <a href="https://10.0.2.2:18444/login">Synthetic Dex</a>
-              <iframe src="https://127.0.0.1:18445/foreign"></iframe>
-              <form method="post" action="https://127.0.0.1:18445/foreign-post"><button>Foreign POST</button></form>
-              <form method="post" action="/redirect-post">
-                <input type="hidden" name="fixture" value="lab-only">
-                <button>Redirect POST</button>
+              <form method="post" action="/accounts/oidc/dex/login/?process=login">
+                <input type="hidden" name="csrfmiddlewaretoken" value="lab-only">
+                <button><span>Dex</span> SSO</button>
               </form>
             """)
-        if path == '/redirect-post' and self.command == 'POST':
-            return self.send_payload(307, Location='https://127.0.0.1:18445/foreign-post')
+        if path == '/accounts/oidc/dex/login/' and self.command == 'POST' and size > 0:
+            return self.send_payload(303, Location='https://10.0.2.2:18444/login')
         if path == '/callback':
             return self.send_payload(302, Location='/app',
                 Set_Cookie='sessionid=synthetic; HttpOnly; Secure; Path=/')
@@ -142,10 +150,10 @@ class Server(http.server.ThreadingHTTPServer):
 def tls_message(mode):
     def event(socket, direction, version, content_type, msg_type, data):
         if direction == 'read' and content_type == 22 and msg_type == 1:
-            print(mode, 'client_hello', flush=True)
+            log(f'{mode} client_hello')
         if direction == 'read' and content_type == 22 and msg_type == 11:
             # A TLS 1.3 empty client Certificate has no certificate-list bytes.
-            print(mode, 'client_certificate_present=' + str(len(data) > 8), flush=True)
+            log(f'{mode} client_certificate_present={len(data) > 8}')
     return event
 
 for port, mode, certificate in [

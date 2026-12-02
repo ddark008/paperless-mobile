@@ -201,10 +201,10 @@
   "androidCertificateRequiresHttps": "Enter an HTTPS server address before selecting an Android certificate.",
   "androidCertificateUnavailable": "Select an Android certificate again to grant access for this server.",
   "signInOnPaperlessWebsite": "Sign in on the Paperless website",
-  "webLoginProvider": "HTTPS sign-in provider (optional)",
-  "webLoginProviderCertificateAccess": "The sign-in provider can request your selected client certificate.",
-  "webLoginInvalidOrigin": "Enter the provider’s HTTPS address without a path.",
-  "webLoginOriginBlocked": "Sign-in opened an address outside Paperless and the configured provider.",
+  "webLoginSignInWith": "Sign in with {provider}",
+  "@webLoginSignInWith": {
+    "placeholders": { "provider": { "type": "String" } }
+  },
   "webLoginUpdateWebView": "Update Android System WebView to sign in on the website.",
   "webLoginFailed": "Could not complete website sign-in. Check the server and sign-in provider settings.",
   "@clientcertificate": {},

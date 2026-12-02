@@ -2,6 +2,7 @@ package de.astubenbord.paperless_mobile
 
 import android.app.Dialog
 import android.graphics.Bitmap
+import android.net.Uri
 import android.net.http.SslError
 import android.view.ViewGroup
 import android.webkit.ClientCertRequest
@@ -17,13 +18,10 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
-import androidx.webkit.ProxyConfig
-import androidx.webkit.ProxyController
 import io.flutter.plugin.common.MethodCall
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
-import java.util.concurrent.Executor
 
 internal class PaperlessWebLogin(
     private val activity: MainActivity,
@@ -31,28 +29,22 @@ internal class PaperlessWebLogin(
 ) {
     private var dialog: Dialog? = null
     private var webView: WebView? = null
-    private var proxy: WebLoginProxy? = null
-    private val ui = Executor(activity::runOnUiThread)
     private var finished = false
 
     fun start(call: MethodCall) {
         val address = call.argument<String>("server")?.toHttpUrlOrNull()
         val paperless = HttpsOrigin.parse(address?.toString())
-        val providerAddress = call.argument<String>("provider")?.toHttpUrlOrNull()
-        val provider = HttpsOrigin.parse(providerAddress?.toString())
+        val providerPath = call.argument<String>("providerPath")
         val alias = call.argument<String>("alias")
         val bytes = call.argument<ByteArray>("pkcs12")
         val selectedOrigin = HttpsOrigin.parse(call.argument<String>("keyChainOrigin"))
         if (address == null || paperless == null || address.query != null || address.fragment != null ||
-            (call.argument<String>("provider") != null && (provider == null || providerAddress != provider.url)) ||
             (alias != null && selectedOrigin != paperless)
         ) {
             finish(error = if (alias != null && selectedOrigin != paperless) "keychain_origin" else "web_login_failed")
             return
         }
-        if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER) ||
-            !WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)
-        ) {
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
             finish(error = "webview_update")
             return
         }
@@ -64,7 +56,7 @@ internal class PaperlessWebLogin(
                 activity.runOnUiThread {
                     if (!finished) {
                         try {
-                            open(address.toString(), paperless, setOfNotNull(paperless, provider), identity)
+                            open(address.toString(), paperless, providerPath, identity)
                         } catch (_: Exception) {
                             finish(error = "web_login_failed")
                         }
@@ -81,19 +73,17 @@ internal class PaperlessWebLogin(
     private fun open(
         address: String,
         paperless: HttpsOrigin,
-        allowedOrigins: Set<HttpsOrigin>,
+        providerPath: String?,
         identity: ClientIdentity?,
     ) {
         val view = WebView(activity)
         webView = view
-        val loginProxy = WebLoginProxy(allowedOrigins)
-        proxy = loginProxy
         val bridge = "PaperlessWebLogin"
-        val profileUrl = address.trimEnd('/') + "/api/profile/"
-        val script = tokenScript(
-            JSONObject.quote(paperless.url.toString().trimEnd('/')),
-            JSONObject.quote(profileUrl),
-        )
+        val origin = JSONObject.quote(paperless.url.toString().trimEnd('/'))
+        val root = address.trimEnd('/')
+        val loginPage = "$root/accounts/login/"
+        val loginPath = Uri.parse(loginPage).encodedPath
+        val script = tokenScript(origin, JSONObject.quote("$root/api/profile/"))
         view.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
@@ -116,19 +106,19 @@ internal class PaperlessWebLogin(
             }
         }
         view.webViewClient = object : WebViewClient() {
+            private var submitted = false
+
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-                if (!request.isForMainFrame) return false
-                val url = request.url.toString()
-                val blocked = allowedOrigins.none { it.matches(url) }
-                if (blocked) view.post { finish(error = "web_origin_blocked") }
+                val blocked = request.isForMainFrame && request.url.scheme != "https"
+                if (blocked) view.post { finish(error = "web_login_failed") }
                 return blocked
             }
 
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
-                if (!request.isForMainFrame || allowedOrigins.any { it.matches(request.url.toString()) }) {
-                    return null
+                if (request.url.scheme != "http") return null
+                if (request.isForMainFrame) {
+                    activity.runOnUiThread { finish(error = "web_login_failed") }
                 }
-                activity.runOnUiThread { finish(error = "web_origin_blocked") }
                 return WebResourceResponse(
                     "text/plain", "UTF-8", 403, "Forbidden", emptyMap(),
                     ByteArrayInputStream(byteArrayOf()),
@@ -136,18 +126,15 @@ internal class PaperlessWebLogin(
             }
 
             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
-                if (allowedOrigins.none { it.matches(url) }) {
+                if (Uri.parse(url).scheme != "https") {
                     view.stopLoading()
-                    view.post { finish(error = "web_origin_blocked") }
+                    view.post { finish(error = "web_login_failed") }
                 }
             }
 
             override fun onReceivedClientCertRequest(view: WebView, request: ClientCertRequest) {
                 // Chromium verifies server trust and hostname before requesting a client key.
-                val allowed = allowedOrigins.any {
-                    it.host.equals(request.host, ignoreCase = true) && it.port == request.port
-                }
-                if (!finished && identity != null && allowed) {
+                if (!finished && identity != null) {
                     request.proceed(identity.key, identity.chain)
                 } else {
                     request.ignore()
@@ -169,7 +156,17 @@ internal class PaperlessWebLogin(
 
             override fun onPageFinished(view: WebView, url: String) {
                 if (!finished && paperless.matches(url) && paperless.matches(view.url)) {
-                    view.evaluateJavascript(script, null)
+                    if (providerPath != null && Uri.parse(url).encodedPath == loginPath) {
+                        if (!submitted) {
+                            submitted = true
+                            view.evaluateJavascript(
+                                providerScript(origin, JSONObject.quote(loginPath), JSONObject.quote(providerPath)),
+                                null,
+                            )
+                        }
+                    } else {
+                        view.evaluateJavascript(script, null)
+                    }
                 }
             }
         }
@@ -187,18 +184,7 @@ internal class PaperlessWebLogin(
                 WebStorage.getInstance().deleteAllData()
                 view.clearCache(true)
                 WebView.clearClientCertPreferences {
-                    if (!finished) {
-                        // Apply the allowlist before Chromium can replay a POST after a redirect.
-                        val config = ProxyConfig.Builder().addProxyRule(loginProxy.address)
-                            .removeImplicitRules().build()
-                        try {
-                            ProxyController.getInstance().setProxyOverride(config, ui) {
-                                if (!finished) view.loadUrl(address)
-                            }
-                        } catch (_: RuntimeException) {
-                            finish(error = "web_login_failed")
-                        }
-                    }
+                    if (!finished) view.loadUrl(if (providerPath == null) address else loginPage)
                 }
             }
         }
@@ -209,7 +195,6 @@ internal class PaperlessWebLogin(
         finished = true
         dialog?.setOnDismissListener(null)
         dialog?.dismiss()
-        proxy?.close()
         webView?.let { view ->
             view.stopLoading()
             (view.parent as? ViewGroup)?.removeView(view)
@@ -217,20 +202,25 @@ internal class PaperlessWebLogin(
             WebStorage.getInstance().deleteAllData()
             CookieManager.getInstance().removeAllCookies {
                 CookieManager.getInstance().flush()
-                WebView.clearClientCertPreferences {
-                    if (proxy == null) {
-                        complete(token, error)
-                    } else {
-                        try {
-                            ProxyController.getInstance().clearProxyOverride(ui) { complete(token, error) }
-                        } catch (_: RuntimeException) {
-                            complete(null, "web_login_failed")
-                        }
-                    }
-                }
+                WebView.clearClientCertPreferences { complete(token, error) }
             }
         } ?: complete(token, error)
     }
+
+    private fun providerScript(origin: String, loginPath: String, providerPath: String) = """
+        (() => {
+          if (location.origin !== $origin || location.pathname !== $loginPath) return;
+          for (const form of document.querySelectorAll('form[action]')) {
+            if (form.method !== 'post') continue;
+            let action;
+            try { action = new URL(form.action); } catch (_) { continue; }
+            if (action.origin === $origin && action.pathname === $providerPath) {
+              HTMLFormElement.prototype.submit.call(form);
+              return;
+            }
+          }
+        })();
+    """.trimIndent()
 
     private fun tokenScript(origin: String, profile: String) = """
         (async () => {

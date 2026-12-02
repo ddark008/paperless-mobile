@@ -11,9 +11,6 @@ import java.security.PrivateKey
 import java.security.cert.X509Certificate
 
 internal data class HttpsOrigin(val host: String, val port: Int) {
-    val authority: String
-        get() = if (':' in host) "[$host]:$port" else "$host:$port"
-
     val url: HttpUrl
         get() = HttpUrl.Builder().scheme("https").host(host).port(port).build()
 
