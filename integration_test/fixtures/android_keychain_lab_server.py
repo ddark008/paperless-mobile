@@ -173,4 +173,5 @@ for port, mode, certificate in [
     server.ctx._msg_callback = tls_message(mode)
     threading.Thread(target=server.serve_forever, daemon=True).start()
 
+log('Paperless TLS lab ready')
 threading.Event().wait()

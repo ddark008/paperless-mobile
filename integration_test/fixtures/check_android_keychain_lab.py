@@ -36,3 +36,15 @@ assert any(
     for line in lines
 )
 print("Verified WebView origin, TLS identity, token reuse and creation, and document transfers.")
+
+if '--passwords' in sys.argv[2:]:
+    for mode, certificate in ('password', 'False'), ('paperless', 'True'):
+        assert any(
+            line.startswith(f'{mode} POST /api/token/ client={certificate} token=False ')
+            for line in lines
+        ), f'Missing password login via {mode}'
+        assert any(
+            line.startswith(f'{mode} HEAD /api/profile/ client={certificate} token=True ')
+            for line in lines
+        ), f'Missing authenticated password session via {mode}'
+    print('Verified password login with and without a PFX certificate.')
