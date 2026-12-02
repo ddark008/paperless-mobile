@@ -1,6 +1,11 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:paperless_mobile/features/login/authenticate_user/view/android_sso_sign_in.dart';
 import 'package:paperless_mobile/features/login/helper/sso_discovery.dart';
+import 'package:paperless_mobile/generated/l10n/app_localizations.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -90,5 +95,55 @@ void main() {
 
     expect(await discoverSsoProviders(login.origin, null, null), isEmpty);
     expect(closed, isTrue);
+  });
+
+  testWidgets('discards a WebView token when the server changes', (
+    tester,
+  ) async {
+    const auth = MethodChannel('paperless_mobile/android_auth');
+    const transport = MethodChannel('paperless_mobile/keychain_http');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final webView = Completer<String>();
+    final pending = <bool>[];
+    final tokens = <String>[];
+    messenger.setMockMethodCallHandler(transport, (call) async {
+      if (call.method == 'start') throw PlatformException(code: 'tls_failed');
+      return null;
+    });
+    messenger.setMockMethodCallHandler(auth, (call) {
+      expect(call.method, 'webLogin');
+      expect(call.arguments['server'], login.origin);
+      return webView.future;
+    });
+    addTearDown(() {
+      messenger.setMockMethodCallHandler(auth, null);
+      messenger.setMockMethodCallHandler(transport, null);
+    });
+
+    Widget app(String server) => MaterialApp(
+      locale: const Locale('en'),
+      localizationsDelegates: S.localizationsDelegates,
+      supportedLocales: S.supportedLocales,
+      home: Scaffold(
+        body: AndroidSsoSignIn(
+          serverUrl: server,
+          enabled: true,
+          onPendingChanged: pending.add,
+          onSignedIn: (token, _) async => tokens.add(token),
+        ),
+      ),
+    );
+
+    final fallback = find.text('Sign in on the Paperless website');
+    await tester.pumpWidget(app(login.origin));
+    await tester.tap(fallback);
+    await tester.pumpWidget(app('http://another.example'));
+    webView.complete('fixture-token');
+    await tester.pumpAndSettle();
+
+    expect(tokens, isEmpty);
+    expect(pending, [true, false]);
+    expect(fallback, findsNothing);
   });
 }

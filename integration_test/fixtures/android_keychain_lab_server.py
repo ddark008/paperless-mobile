@@ -2,7 +2,7 @@
 
 Use an Android emulator with the lab CA trusted by the app and WebView, and
 import client.pfx into Android KeyChain. Reverse TCP ports 18443 and 18445
-through 18447 with adb. The emulator reaches the provider at 10.0.2.2:18444.
+through 18448 with adb. The emulator reaches the provider at 10.0.2.2:18444.
 Remove token-issued before testing token creation. The logs contain booleans
 indicating whether the client offered its certificate and used an API token.
 Run check_android_keychain_lab.py with a fresh log after the integration test.
@@ -162,6 +162,7 @@ for port, mode, certificate in [
     (18445, 'outsider', 'server'),
     (18446, 'wrong-host', 'wrong'),
     (18447, 'untrusted', 'untrusted'),
+    (18448, 'password', 'server'),
 ]:
     server = Server(('127.0.0.1', port), Handler)
     server.mode = mode

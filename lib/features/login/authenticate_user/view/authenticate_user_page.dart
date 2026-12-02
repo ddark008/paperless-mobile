@@ -1,17 +1,15 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_form_builder/flutter_form_builder.dart';
 import 'package:go_router/go_router.dart';
 import 'package:paperless_mobile/core/extensions/flutter_extensions.dart';
-import 'package:paperless_mobile/core/security/android_keychain_adapter.dart';
 import 'package:paperless_mobile/core/widgets/app_logs_footer_widget.dart';
 import 'package:paperless_mobile/features/login/authenticate_user/cubit/authenticate_user_cubit.dart';
 import 'package:paperless_mobile/features/login/authenticate_user/model/authentication_credentials.dart';
+import 'package:paperless_mobile/features/login/authenticate_user/view/android_sso_sign_in.dart';
 import 'package:paperless_mobile/features/login/helper/guard_unsupported_api_version.dart';
-import 'package:paperless_mobile/features/login/helper/sso_discovery.dart';
 import 'package:paperless_mobile/features/login/model/client_certificate.dart';
 import 'package:paperless_mobile/features/login/server_connection/model/header_entry.dart';
 import 'package:paperless_mobile/features/login/view/widgets/form_fields/authentication_credentials_form_field.dart';
@@ -40,33 +38,6 @@ class AuthenticateUserPage extends StatefulWidget {
 class _AuthenticateUserPageState extends State<AuthenticateUserPage> {
   final _formKey = GlobalKey<FormBuilderState>();
   bool _webLoginPending = false;
-  Future<List<SsoProvider>>? _ssoProviders;
-
-  @override
-  void initState() {
-    super.initState();
-    _discoverSso();
-  }
-
-  @override
-  void didUpdateWidget(covariant AuthenticateUserPage oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.serverUrl != widget.serverUrl ||
-        oldWidget.clientCertificate != widget.clientCertificate ||
-        oldWidget.additionalHeaders != widget.additionalHeaders) {
-      _discoverSso();
-    }
-  }
-
-  void _discoverSso() {
-    _ssoProviders = Platform.isAndroid && httpsOrigin(widget.serverUrl) != null
-        ? discoverSsoProviders(
-            widget.serverUrl,
-            widget.clientCertificate,
-            widget.additionalHeaders,
-          )
-        : null;
-  }
 
   @override
   Widget build(BuildContext context) {
@@ -160,45 +131,25 @@ class _AuthenticateUserPageState extends State<AuthenticateUserPage> {
                     _buildSubmitButton(),
                   ],
                 ).padded(),
-                if (_ssoProviders != null)
+                if (Platform.isAndroid)
                   BlocBuilder<AuthenticateUserCubit, AuthenticateUserState>(
-                    builder: (context, state) =>
-                        FutureBuilder<List<SsoProvider>>(
-                          future: _ssoProviders,
-                          builder: (context, snapshot) {
-                            final providers =
-                                snapshot.connectionState == ConnectionState.done
-                                ? snapshot.data ?? const <SsoProvider>[]
-                                : const <SsoProvider>[];
-                            final strings = S.of(context)!;
-                            final enabled =
-                                !_webLoginPending &&
-                                state is! AuthenticateUserChecking;
-                            return Column(
-                              children: [
-                                for (final provider in providers)
-                                  OutlinedButton.icon(
-                                    onPressed: enabled
-                                        ? () => _loginInBrowser(provider.path)
-                                        : null,
-                                    icon: const Icon(Icons.login),
-                                    label: Text(
-                                      strings.webLoginSignInWith(provider.name),
-                                    ),
-                                  ),
-                                if (providers.isEmpty)
-                                  OutlinedButton.icon(
-                                    onPressed: enabled ? _loginInBrowser : null,
-                                    icon: const Icon(Icons.language),
-                                    label: Text(
-                                      strings.signInOnPaperlessWebsite,
-                                    ),
-                                  ),
-                              ],
-                            );
-                          },
-                        ),
-                  ).padded(),
+                    builder: (context, state) => AndroidSsoSignIn(
+                      serverUrl: widget.serverUrl,
+                      clientCertificate: widget.clientCertificate,
+                      additionalHeaders: widget.additionalHeaders,
+                      enabled: state is! AuthenticateUserChecking,
+                      onPendingChanged: (pending) => _webLoginPending = pending,
+                      onSignedIn: (token, certificate) =>
+                          context.read<AuthenticateUserCubit>().login(
+                            serverUrl: widget.serverUrl,
+                            credentials: AuthenticationCredentials.apiKey(
+                              apiKey: token,
+                            ),
+                            clientCertificate: certificate,
+                            additionalHeaders: widget.additionalHeaders,
+                          ),
+                    ),
+                  ),
               ],
             ),
           ),
@@ -245,45 +196,6 @@ class _AuthenticateUserPageState extends State<AuthenticateUserPage> {
         clientCertificate: widget.clientCertificate,
         additionalHeaders: widget.additionalHeaders,
       );
-    }
-  }
-
-  Future<void> _loginInBrowser([String? providerPath]) async {
-    final strings = S.of(context)!;
-    final origin = httpsOrigin(widget.serverUrl)!;
-    setState(() => _webLoginPending = true);
-    try {
-      final certificate = widget.clientCertificate;
-      final token = await androidAuthentication
-          .invokeMethod<String>('webLogin', {
-            'server': widget.serverUrl,
-            'providerPath': providerPath,
-            'alias': certificate?.keyChainAlias,
-            'keyChainOrigin': certificate?.trustedOrigin,
-            'pkcs12': certificate?.bytes,
-            'passphrase': certificate?.passphrase,
-          });
-      if (mounted && token != null) {
-        final verifiedConnection =
-            certificate?.copyWith(trustedOrigin: origin) ??
-            ClientCertificate(trustedOrigin: origin);
-        await context.read<AuthenticateUserCubit>().login(
-          serverUrl: widget.serverUrl,
-          credentials: AuthenticationCredentials.apiKey(apiKey: token),
-          clientCertificate: verifiedConnection,
-          additionalHeaders: widget.additionalHeaders,
-        );
-      }
-    } on PlatformException catch (error) {
-      if (!mounted) return;
-      showSnackBar(context, switch (error.code) {
-        'keychain_unavailable' ||
-        'keychain_origin' => strings.androidCertificateUnavailable,
-        'webview_update' => strings.webLoginUpdateWebView,
-        _ => strings.webLoginFailed,
-      });
-    } finally {
-      if (mounted) setState(() => _webLoginPending = false);
     }
   }
 }

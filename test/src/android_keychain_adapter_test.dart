@@ -4,8 +4,12 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:logger/logger.dart';
 import 'package:paperless_mobile/core/security/android_keychain_adapter.dart';
 import 'package:paperless_mobile/core/security/session_manager_impl.dart';
+import 'package:paperless_mobile/core/service/connectivity_status_service.dart';
 import 'package:paperless_mobile/features/logging/data/logger.dart';
+import 'package:paperless_mobile/features/login/helper/android_certificate.dart';
 import 'package:paperless_mobile/features/login/model/client_certificate.dart';
+import 'package:paperless_mobile/features/login/model/reachability_status.dart';
+import 'package:paperless_mobile/features/login/server_connection/model/header_entry.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -233,6 +237,47 @@ void main() {
   });
 
   test(
+    'KeyChain recovery keeps a new certificate only after a successful probe',
+    () async {
+      const authChannel = MethodChannel('paperless_mobile/android_auth');
+      var pickerCalls = 0;
+      messenger.setMockMethodCallHandler(authChannel, (call) async {
+        expect(call.method, 'chooseKeyChain');
+        expect(call.arguments, {'origin': origin, 'alias': 'old-alias'});
+        pickerCalls++;
+        return 'new-alias';
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(authChannel, null));
+      final original = ClientCertificate(
+        keyChainAlias: 'old-alias',
+        trustedOrigin: origin,
+      );
+
+      for (final status in [
+        ReachabilityStatus.reachable,
+        ReachabilityStatus.notReachable,
+      ]) {
+        final connectivity = _KeyChainRecoveryProbe(status);
+        final result = await checkServerWithKeyChainRecovery(
+          connectivity,
+          '$origin/paperless',
+          original,
+          null,
+        );
+        expect(result.status, status);
+        expect(connectivity.aliases, ['old-alias', 'new-alias']);
+        expect(
+          result.certificate,
+          status == ReachabilityStatus.reachable
+              ? original.copyWith(keyChainAlias: 'new-alias')
+              : original,
+        );
+      }
+      expect(pickerCalls, 2);
+    },
+  );
+
+  test(
     'web login requires verified HTTPS even without a client certificate',
     () {
       final session = SessionManagerImpl()
@@ -271,4 +316,23 @@ void main() {
       ),
     );
   });
+}
+
+class _KeyChainRecoveryProbe extends Fake implements ConnectivityStatusService {
+  final ReachabilityStatus retryStatus;
+  final aliases = <String?>[];
+
+  _KeyChainRecoveryProbe(this.retryStatus);
+
+  @override
+  Future<ReachabilityStatus> isPaperlessServerReachable(
+    String serverAddress, [
+    ClientCertificate? clientCertificate,
+    List<HeaderEntry>? additionalHeaders,
+  ]) async {
+    aliases.add(clientCertificate?.keyChainAlias);
+    return aliases.length == 1
+        ? ReachabilityStatus.keyChainUnavailable
+        : retryStatus;
+  }
 }

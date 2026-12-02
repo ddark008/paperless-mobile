@@ -2,11 +2,10 @@ import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_form_builder/flutter_form_builder.dart';
 import 'package:paperless_mobile/core/extensions/flutter_extensions.dart';
-import 'package:paperless_mobile/core/security/android_keychain_adapter.dart';
 import 'package:paperless_mobile/features/login/model/client_certificate.dart';
+import 'package:paperless_mobile/features/login/view/widgets/form_fields/android_certificate_button.dart';
 import 'package:paperless_mobile/generated/l10n/app_localizations.dart';
 import 'package:paperless_mobile/helpers/message_helpers.dart';
 import 'package:path/path.dart' as p;
@@ -67,11 +66,10 @@ class _ClientCertificateFormFieldState extends State<ClientCertificateFormField>
                           child: Text(S.of(context)!.selectFile),
                         ),
                         if (Platform.isAndroid && widget.serverAddress != null)
-                          ElevatedButton(
-                            onPressed: () => _selectKeyChain(field),
-                            child: Text(
-                              S.of(context)!.selectAndroidCertificate,
-                            ),
+                          AndroidCertificateButton(
+                            serverAddress: widget.serverAddress!,
+                            previousAlias: field.value?.keyChainAlias,
+                            onSelected: field.didChange,
                           ),
                         if (field.value != null)
                           IconButton(
@@ -126,29 +124,6 @@ class _ClientCertificateFormFieldState extends State<ClientCertificateFormField>
       filename: p.basename(path),
     );
     if (field.mounted) field.didChange(changedValue);
-  }
-
-  Future<void> _selectKeyChain(FormFieldState<ClientCertificate?> field) async {
-    final origin = httpsOrigin(widget.serverAddress!());
-    if (origin == null) {
-      showSnackBar(context, S.of(context)!.androidCertificateRequiresHttps);
-      return;
-    }
-    try {
-      final alias = await chooseKeyChain(
-        origin,
-        previousAlias: field.value?.keyChainAlias,
-      );
-      if (alias != null && field.mounted) {
-        field.didChange(
-          ClientCertificate(keyChainAlias: alias, trustedOrigin: origin),
-        );
-      }
-    } on PlatformException {
-      if (mounted) {
-        showSnackBar(context, S.of(context)!.androidCertificateUnavailable);
-      }
-    }
   }
 
   @override

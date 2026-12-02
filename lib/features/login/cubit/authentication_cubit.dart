@@ -1,11 +1,9 @@
 import 'package:cached_query_flutter/cached_query_flutter.dart';
 import 'package:equatable/equatable.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:hydrated_bloc/hydrated_bloc.dart';
 import 'package:paperless_mobile/api/paperless_api.dart';
 import 'package:paperless_mobile/core/model/info_message_exception.dart';
-import 'package:paperless_mobile/core/security/android_keychain_adapter.dart';
 import 'package:paperless_mobile/core/security/session_manager.dart';
 import 'package:paperless_mobile/core/service/connectivity_status_service.dart';
 import 'package:paperless_mobile/core/service/file_service.dart';
@@ -16,6 +14,7 @@ import 'package:paperless_mobile/core/store/slices/local_user_data.dart';
 import 'package:paperless_mobile/core/store/slices/user_credentials.dart';
 import 'package:paperless_mobile/features/logging/data/logger.dart';
 import 'package:paperless_mobile/features/logging/utils/redaction_utils.dart';
+import 'package:paperless_mobile/features/login/helper/android_certificate.dart';
 import 'package:paperless_mobile/features/login/model/client_certificate.dart';
 import 'package:paperless_mobile/features/login/model/reachability_status.dart';
 import 'package:paperless_mobile/features/login/server_connection/model/header_entry.dart';
@@ -134,41 +133,12 @@ class AuthenticationCubit extends Cubit<AuthenticationState> {
       final decryptedState = (await _encryptedLocalStore.read(localUserId))!;
       final credentials = decryptedState.credentials;
       final address = localUserData.serverUrl;
-      var certificate = credentials.clientCertificate;
-      var status = await _connectivityService.isPaperlessServerReachable(
+      final (:status, :certificate) = await checkServerWithKeyChainRecovery(
+        _connectivityService,
         address,
-        certificate,
+        credentials.clientCertificate,
         credentials.additionalHeaders,
       );
-      if (status == ReachabilityStatus.keyChainUnavailable &&
-          certificate?.keyChainAlias != null) {
-        final origin = httpsOrigin(address);
-        if (origin != null) {
-          String? alias;
-          try {
-            alias = await chooseKeyChain(
-              origin,
-              previousAlias: certificate!.keyChainAlias,
-            );
-          } on PlatformException {
-            // Keep the existing credentials if Android cannot open the picker.
-          }
-          if (alias != null) {
-            final replacement = ClientCertificate(
-              keyChainAlias: alias,
-              trustedOrigin: origin,
-            );
-            status = await _connectivityService.isPaperlessServerReachable(
-              address,
-              replacement,
-              credentials.additionalHeaders,
-            );
-            if (status == ReachabilityStatus.reachable) {
-              certificate = replacement;
-            }
-          }
-        }
-      }
 
       await _resetExternalState();
       if (status != ReachabilityStatus.reachable) {
